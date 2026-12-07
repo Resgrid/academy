@@ -1,4 +1,6 @@
 import io
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -77,6 +79,46 @@ class PublicRepositoryAuditTests(unittest.TestCase):
                 result = scan_repository(root)
                 self.assertFalse(result['passed'])
                 self.assertTrue(any(item['rule'] == 'private-key material' for item in result['findings']))
+
+    @staticmethod
+    def _repository(directory):
+        root = Path(directory).resolve()
+
+        def run(*arguments, data=None):
+            return subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(root), *arguments], input=data, check=True, capture_output=True).stdout
+
+        run('init', '-q')
+        token = b'ghp_' + b'a' * 36
+        (root / 'clean.txt').write_bytes(b'published ' + token)
+        (root / 'edited.txt').write_bytes(b'nothing here')
+        (root / 'video.bin').write_bytes(os.urandom(256 * 1024))
+        run('add', 'clean.txt', 'edited.txt', 'video.bin')
+        (root / 'edited.txt').write_bytes(b'edited ' + token)
+        history = run('hash-object', '-w', '--stdin', data=b'only in history ' + token).decode().strip()
+        return root, history
+
+    def test_stored_blobs_are_read_once_and_history_is_still_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, history = self._repository(directory)
+            clean = subprocess.run(['git', '-C', str(root), 'rev-parse', ':clean.txt'], check=True, capture_output=True).stdout.decode().strip()
+
+            result = scan_repository(root, jobs=1)
+
+            paths = {(item['path'], item['rule']) for item in result['findings']}
+            self.assertIn(('clean.txt', 'GitHub credential'), paths)
+            self.assertIn(('edited.txt', 'GitHub credential'), paths, 'the working copy is scanned, not only what was added')
+            self.assertIn(('Git blob ' + history, 'GitHub credential'), paths, 'a blob no file holds is still read')
+            self.assertNotIn(('Git blob ' + clean, 'GitHub credential'), paths, 'the same bytes are not scanned twice')
+            self.assertEqual(result['stored_git_blobs_scanned'], 4)
+            self.assertEqual(result['stored_git_blobs_identical_to_scanned_files'], 2)
+
+    def test_parallel_scan_reports_exactly_what_one_process_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _ = self._repository(directory)
+            sequential = scan_repository(root, jobs=1)
+            with patch('audit_public_repo.PARALLEL_MIN_BYTES', 0):
+                parallel = scan_repository(root, jobs=2)
+            self.assertEqual(parallel, sequential)
 
 
 if __name__ == '__main__':

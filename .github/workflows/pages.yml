@@ -32,7 +32,10 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The credential audit scans ~7 GB of working files (topic and walkthrough videos) across the runner's CPUs and reads only
+    # the stored blobs no working file already covered; 20 minutes cancelled the old one-process, scan-everything-twice audit
+    # part-way through (run 47733697783).
+    timeout-minutes: 45
     steps:
       - name: Check out the Academy repository
         uses: actions/checkout@v6

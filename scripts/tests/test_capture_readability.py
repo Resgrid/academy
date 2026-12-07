@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'sources/production'))
 import deep_dive
+from refresh_legacy_layouts import recipes
 
 
 class CaptureReadabilityTests(unittest.TestCase):
@@ -46,27 +47,29 @@ class CaptureReadabilityTests(unittest.TestCase):
             with self.subTest(count=count),self.assertRaisesRegex(ValueError,'all 403.291 seconds'):
                 deep_dive.validate_video_coverage(count,403.291)
 
-    def test_every_original_lesson_uses_explicit_speech_timed_wide_views(self):
+    def test_wide_view_recipes_match_original_lesson_speech_timing(self):
         lessons=sorted((deep_dive.ROOT/'lessons').glob('*.json'))
         self.assertEqual(len(lessons),7)
-        for path in lessons:
+        planned=recipes()
+        self.assertEqual(set(planned),{p.stem for p in lessons}-{'02-department-settings'})
+        for ident,views_by_scene in planned.items():
+            path=deep_dive.ROOT/'lessons'/(ident+'.json')
             lesson=json.loads(path.read_text())
             cues=deep_dive.parse_srt((deep_dive.ROOT/'review'/lesson['id']/'captions.srt').read_text())
             chapters=json.loads((deep_dive.ROOT/'review'/lesson['id']/'chapters.json').read_text())
-            for scene,chapter in zip(lesson['scenes'],chapters):
+            self.assertEqual(len(views_by_scene),len(chapters))
+            for scene,chapter,views in zip(lesson['scenes'],chapters,views_by_scene):
                 with self.subTest(lesson=lesson['id'],scene=scene['title']):
-                    self.assertIn('capture_cues',scene)
-                    boundaries=deep_dive.capture_boundaries(scene,len(scene['captures']),cues,chapter['start'],chapter['end'])
-                    self.assertEqual(len(boundaries),len(scene['captures'])+1)
-                    if 'capture_views' in scene:
-                        self.assertEqual(len(scene['capture_views']),len(scene['captures']))
-                        for view in scene['capture_views']:
-                            self.assertTrue(view['visible_labels'])
-                            self.assertTrue(view['rationale'])
-                            _,_,width,height=view['region']
-                            x,y,w,h=deep_dive.capture_layout(width,height,detail=True)
-                            self.assertGreaterEqual(w/1920,.75)
-                            self.assertLessEqual(y+h,960)
+                    cuts={'capture_cues':[view['cue'] for view in views[1:]]}
+                    boundaries=deep_dive.capture_boundaries(cuts,len(views),cues,chapter['start'],chapter['end'])
+                    self.assertEqual(len(boundaries),len(views)+1)
+                    for view in views:
+                        self.assertTrue(view['visible_labels'])
+                        self.assertTrue(view['rationale'])
+                        _,_,width,height=view['region']
+                        x,y,w,h=deep_dive.capture_layout(width,height,detail=True)
+                        self.assertGreaterEqual(w/1920,.75)
+                        self.assertLessEqual(y+h,960)
 
 
 if __name__=='__main__':unittest.main()

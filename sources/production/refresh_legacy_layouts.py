@@ -9,18 +9,20 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import sys
 
 BASE=Path(__file__).resolve().parents[1]
 ROOT=BASE/'deep-dive'
 CAPTURES=BASE/'captures/deep-dive'
+sys.path.insert(0, str(BASE.parent / 'scripts'))
+from verify_capture_evidence import _image_dimensions
 
 
 def view(prefix,y,cue,labels,checks=None,*,x=250,width=None,height=322):
     matches=list(CAPTURES.glob(prefix+'*.jpg'))
     if len(matches)!=1:raise ValueError(f'Ambiguous capture prefix: {prefix}')
     if width is None:
-        from PIL import Image
-        width=Image.open(matches[0]).width-x
+        width=_image_dimensions(matches[0])[0]-x
     return dict(capture=matches[0].name,cue=cue,region=[x,y,width,height],
                 visible_labels=labels,checks=checks or labels[:2],
                 rationale='Show these authentic controls or retained results as their corresponding speech begins; hold through the related explanation.')

@@ -9,6 +9,7 @@ The Pages action builds from the checked-in sources and uploads only `site/`.
 | Material | Source |
 | --- | --- |
 | Primer titles, on-screen text, narration and chapters | `sources/course.json` |
+| Narrated topic walkthroughs and their capture selections | `sources/topic-videos/` |
 | 173 feature recording briefs and five-sector examples | `sources/course.json` and `sources/scripts/feature-*.txt` |
 | Department settings reference content | `sources/course.json` (`settings`), with `sources/settings.csv` retained for authoring |
 | 30 detailed configuration plans | `sources/deep-dive/course.json` |
@@ -63,6 +64,21 @@ in GitHub Pages settings.
 
 ## Refresh narration and video
 
+Topic walkthroughs pair excerpts of the retained narration and caption timing in
+`sources/media/` with the real Resgrid screens listed in
+`sources/topic-videos/storyboards.json`. The written topic guide carries the complete
+lesson. The Relay console reference comes from `Core/misc/images/Relay.png`. The
+self-hosted screens come from `docs/static/img/self-hosted/`. The other screens are
+retained Academy training captures. The website build checks the storyboard and capture
+hashes alongside the rendered video, poster, captions and chapters.
+
+To rebuild the topic videos after editing a storyboard, run this command with FFmpeg,
+Pillow and a bold TrueType font installed. Replay the changed videos before publishing.
+
+```sh
+python3 scripts/render_topic_videos.py --ffmpeg /path/to/ffmpeg --font /path/to/bold-font.ttf
+```
+
 For video assembly, install FFmpeg and the Python packages listed in
 `sources/production/requirements.txt` in your local environment. Arial or DejaVu Sans
 must be available for rendering new frames. `ACADEMY_FONT_REGULAR` and
@@ -89,9 +105,9 @@ future recording plans, updating captions and chapter times together. Original n
 exports remain available in the authoring folders. The natural-narration renderer
 also prepares those original exports by omitting the known editorial closing cues
 when they are absent from the current lesson script, keeping script alignment valid. Run without `--lesson` to refresh all
-primers. These illustrated outputs stay in the authoring sources; the website exports
-their text as topic guides and does not publish their player, MP4, captions or chapter
-media. The regular Pages build does not encode video.
+primers. These illustrated outputs stay in the authoring sources and supply the
+retained narration for the real-screen topic videos. The regular Pages build uses
+the rendered videos as supplied.
 
 For a detailed lesson, edit `sources/deep-dive/lessons/01-setup-wizard.json`, replace its
 captures as needed, and use:
@@ -152,11 +168,10 @@ The generated `site/site-manifest.json` is the current published-video inventory
 Only qualified actual-screen videos enter the learner catalog. The latest dated
 `sources/expansion/audits/academy-remaining-work-qualified*.json` records the bounded
 remaining scope; overlapping outlines and historical plans are not a remaining-video count.
-The 24 legacy illustrated primers are retained separately. Their original
-illustrated media, scripts and replacement-gap records remain retained and unchanged;
-the public export contains only their readable topic guides, six-sector examples and
-transcript downloads. Public course data and the site manifest keep
-topic guides separate from the actual-screen video inventory. Fire/EMS guide examples
+The original illustrated primer media, scripts and replacement-gap records stay in the
+authoring library. Learners can open each narrated overview with captions and chapters
+on its corresponding written topic page, alongside six-sector examples and transcript
+downloads. Fire/EMS guide examples
 reuse each original practice task; the five original companion-sector examples are
 preserved. Two exact Relay/self-hosting recorder notes become equivalent learner
 instructions only in the public projection.

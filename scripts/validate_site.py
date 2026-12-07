@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from media_delivery import asset_name, release_base
+from topic_media import KIND as TOPIC_VIDEO_KIND
 
 GITHUB_SITE_LIMIT = 1_000_000_000
 GITHUB_FILE_LIMIT = 100 * 1024 * 1024
@@ -23,12 +24,15 @@ class PageLinks(HTMLParser):
         self.ids = set()
         self.tags = set()
         self.video_sources = []
+        self.caption_sources = []
 
     def handle_starttag(self, tag, attributes):
         self.tags.add(tag)
         values = dict(attributes)
         if tag in {'video', 'source'} and values.get('src'):
             self.video_sources.append(values['src'])
+        if tag == 'track' and values.get('kind') == 'captions' and values.get('src'):
+            self.caption_sources.append(values['src'])
         if values.get('id'):
             self.ids.add(values['id'])
         for key in ('href', 'src', 'poster'):
@@ -156,11 +160,17 @@ def validate(root, *, pages_size_limit=True):
             guide_ids = [item.get('id') for item in topic_guides]
             if len(set(guide_ids)) != len(guide_ids) or set(guide_ids) != {item.get('id') for item in course.get('lessons', [])}:
                 issues.append('Topic guide inventory differs from the public course.')
-            if any(item.get('kind') not in {'actual application walkthrough', 'Video walkthrough'} for item in manifest.get('lessons', [])):
+            lessons = manifest.get('lessons', [])
+            if any(item.get('kind') not in {'actual application walkthrough', 'Video walkthrough', TOPIC_VIDEO_KIND} for item in lessons):
                 issues.append('Only actual application walkthroughs belong in the video inventory.')
+            topic_videos = {item['id']: item for item in lessons if item.get('kind') == TOPIC_VIDEO_KIND}
+            if (set(topic_videos) != set(guide_ids)
+                    or manifest.get('topic_video_count', 0) != len(guide_ids)
+                    or sum(item.get('kind') == TOPIC_VIDEO_KIND for item in lessons) != len(guide_ids)):
+                issues.append('Every topic guide needs one narrated topic walkthrough in the media inventory.')
             for guide in topic_guides:
                 if guide.get('kind') != 'topic_guide' or any(key in guide for key in ('video', 'poster', 'captions', 'chapters', 'subtitle')):
-                    issues.append(f'Topic guide cannot expose illustrated media: {guide.get("id")}')
+                    issues.append(f'Topic guide contains unexpected media metadata: {guide.get("id")}')
                 for key in ('href', 'transcript'):
                     if not guide.get(key):
                         issues.append(f'Missing topic guide {key}: {guide.get("id")}')
@@ -169,16 +179,30 @@ def validate(root, *, pages_size_limit=True):
                         target = local_target(root, root / 'index.html', guide[key])
                         if target is None or not target.is_file():
                             issues.append(f'Missing topic guide {key}: {guide.get("id")}')
-                        elif key == 'href' and target in pages and pages[target].tags & {'video', 'track'}:
-                            issues.append(f'Topic guide contains a media player: {guide.get("id")}')
+                        elif key == 'href' and guide['id'] in topic_videos:
+                            entry = topic_videos[guide['id']]
+                            parser = pages.get(target)
+                            if not parser or 'watch' not in parser.ids or len(parser.video_sources) != 1:
+                                issues.append(f'Missing topic walkthrough player: {guide["id"]}')
+                                continue
+                            source = parser.video_sources[0]
+                            expected_video = entry.get('video')
+                            if remote_media:
+                                matches = source == expected_video
+                            else:
+                                matches = expected_video and local_target(root, target, source) == root / expected_video
+                            if not matches:
+                                issues.append(f'Topic player references the wrong walkthrough: {guide["id"]}')
+                            captions = [local_target(root, target, ref) for ref in parser.caption_sources]
+                            expected_captions = entry.get('captions')
+                            if not expected_captions or captions != [root / expected_captions]:
+                                issues.append(f'Topic player needs matching closed captions: {guide["id"]}')
                     except ValueError:
                         issues.append(f'Invalid topic guide {key}: {guide.get("id")}')
         for lesson in course.get('lessons', []):
             if manifest.get('format_version', 1) >= 2:
                 if lesson.get('kind') != 'topic_guide' or any(key in lesson for key in ('video', 'poster', 'subtitle', 'duration_seconds')):
                     issues.append(f'Public topic content cannot expose a primer player: {lesson["id"]}')
-                if lesson['id'] in {item.get('id') for item in manifest.get('lessons', [])}:
-                    issues.append(f'Topic guide is incorrectly listed as a video: {lesson["id"]}')
                 for suffix in ('.mp4', '.webm', '.vtt', '.srt', '.chapters.json'):
                     if (root / 'media' / (lesson['id'] + suffix)).exists():
                         issues.append(f'Illustrated primer asset is not public: {lesson["id"]}{suffix}')

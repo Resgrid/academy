@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from validate_site import PRIVATE_PATTERN, validate
 from public_site import learner_course, write_public_site
 from expansion_site import write_expansion_site
+from topic_media import ASSETS, verify_topic_media
 
 PRIVATE_KEYS = {'descript_project', 'private_preview', 'editor_url', 'project_url'}
 
@@ -39,6 +40,7 @@ def export(source, destination, *, local_preview=False):
     if destination.exists() and not (destination / 'site-manifest.json').is_file():
         raise ValueError('Refusing to replace a directory without an Academy site manifest.')
     course = learner_course(public_data(json.loads((source / 'course.json').read_text())))
+    topic_videos = verify_topic_media(source, course['lessons'])
     detailed = json.loads((source / 'deep-dive/preparation-validation.json').read_text())
     ready = [lesson for lesson in detailed['lessons'] if lesson.get('browser_playback_review') == 'passed']
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -80,10 +82,13 @@ def export(source, destination, *, local_preview=False):
         for asset in sorted((source / 'captures/firehouse51').iterdir()):
             if asset.suffix in {'.jpg', '.mp4', '.srt', '.vtt'} or asset.name in {'index.html', 'firehouse51-walkthrough.chapters.json'}:
                 copy(asset.relative_to(source).as_posix())
-        expansion = write_expansion_site(staged, source)
-        write_public_site(staged, source, course, ready, expansion)
+        for lesson in topic_videos:
+            for key, suffix in ASSETS.items():
+                copy(f'topic-videos/{lesson["id"]}{suffix}', lesson[key])
+        expansion = write_expansion_site(staged, source, require_video=True)
+        write_public_site(staged, source, course, ready, topic_videos, expansion)
         (staged / '.nojekyll').touch()
-        lessons = []
+        lessons = list(topic_videos)
         for lesson in ready:
             ident = lesson['id']
             lessons.append({'id': ident, 'kind': 'actual application walkthrough', 'video': f'deep-dive/media/{ident}.mp4', 'poster': f'deep-dive/lessons/{ident}/01-01.jpg', 'captions': f'deep-dive/lessons/{ident}/captions.vtt', 'chapters': f'deep-dive/lessons/{ident}/chapters.json'})
@@ -94,7 +99,7 @@ def export(source, destination, *, local_preview=False):
         media = [{'path': path.relative_to(staged).as_posix(), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for path in sorted(staged.rglob('*')) if path.suffix.lower() in {'.mp4', '.webm'}]
         manifest = {'format_version': 2, 'site': 'Resgrid Academy', 'addressing': 'relative URLs; GitHub project paths and custom-domain roots supported',
                     'topic_guide_count': len(course['lessons']), 'topic_guides': [{key: item[key] for key in ('id', 'title', 'role', 'kind', 'href', 'transcript')} for item in course['lessons']],
-                    'detailed_videos': len(ready) + len(expansion_videos), 'expansion_videos': len(expansion_videos), 'walkthrough_guides': [{key: item[key] for key in ('id', 'title', 'app', 'kind', 'href')} for item in expansion if item['mode'] == 'guide'], 'lessons': lessons, 'media': media, 'private_descript_links': 'excluded'}
+                    'topic_video_count': len(topic_videos), 'detailed_videos': len(ready) + len(expansion_videos), 'expansion_videos': len(expansion_videos), 'walkthrough_guides': [{key: item[key] for key in ('id', 'title', 'app', 'kind', 'href')} for item in expansion if item['mode'] == 'guide'], 'lessons': lessons, 'media': media, 'private_descript_links': 'excluded'}
         (staged / 'site-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         result = validate(staged, pages_size_limit=not local_preview)
         if not result['passed']:

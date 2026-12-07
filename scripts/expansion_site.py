@@ -484,12 +484,18 @@ def _write_bundle(bundle, sources, lessons):
     return cards
 
 
-def write_expansion_site(destination, sources):
+def write_expansion_site(destination, sources, *, require_video=False):
     """Return only public card metadata; nothing ready means no new navigation."""
     destination, sources = Path(destination).resolve(), Path(sources).resolve()
     if destination == sources or sources in destination.parents or destination in sources.parents:
         raise ValueError('Export must be outside the source records.')
-    ready, _ = _collect(sources)
+    ready, excluded = _collect(sources)
+    if require_video:
+        errors = [f'{row["id"]}: {"; ".join(row["issues"])}' for row in excluded]
+        errors.extend(f'{lesson["id"]}: a narrated walkthrough is required' for lesson in ready
+                      if lesson['mode'] != 'video')
+        if errors:
+            raise PublicationError('Walkthrough publication failed: ' + ' | '.join(errors))
     output = destination / OUTPUT_DIRECTORY
     owned = output.is_dir() and not output.is_symlink() and (output / 'index.html').is_file() and OWNED_MARKER in (output / 'index.html').read_text(encoding='utf-8')
     if not ready:

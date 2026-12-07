@@ -9,6 +9,33 @@ sys.path.insert(0,str(BASE/'production/descript'))
 from align_captions import align, parse_srt, seconds
 COMPOSITIONS={key:(None,value['duration_seconds']) for key,value in json.loads((ROOT/'audio/sources.json').read_text()).items()}
 PROJECT=''
+NOTES_BOX = (1684, 124, 1892, 950)
+
+
+def capture_layout(width, height, *, detail=False):
+    minimum_width, minimum_height = (520, 280) if detail else (1200, 650)
+    if not (width >= minimum_width and height >= minimum_height and width / height >= 1.5):
+        raise ValueError('Capture needs a readable landscape view.')
+    left, top, right, bottom = 24, 68, NOTES_BOX[0] - 12, 960
+    factor = min((right - left) / width, (bottom - top) / height)
+    scaled_width, scaled_height = round(width * factor), round(height * factor)
+    return (left + (right - left - scaled_width) // 2,
+            top + (bottom - top - scaled_height) // 2, scaled_width, scaled_height)
+
+
+def capture_boundaries(scene, count, cues, start, end):
+    cuts = scene['capture_cues']
+    if len(cuts) != count - 1 or any(type(index) is not int or not 1 <= index <= len(cues) for index in cuts):
+        raise ValueError('Every screen change needs a valid narration cue.')
+    boundaries = [start, *(seconds(cues[index - 1]['start']) for index in cuts), end]
+    if any(a >= b for a, b in zip(boundaries, boundaries[1:])):
+        raise ValueError('Screen changes must follow narration in scene order.')
+    return boundaries
+
+
+def validate_video_coverage(frame_count, duration):
+    if abs(frame_count - round(duration * 30)) > 1:
+        raise ValueError(f'Video frames must cover all {duration} seconds of the walkthrough.')
 
 def dump(path,obj):
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -18,13 +45,31 @@ def font(size,bold=False):
     from fonts import font as installed_font
     return installed_font(size,bold)
 
-def frame(lesson,scene,capture,index,total,path):
+def frame(lesson,scene,capture,index,total,path,view=None):
     from PIL import Image, ImageDraw
     im=Image.new('RGB',(1920,1080),'#102335');d=ImageDraw.Draw(im)
+    with Image.open(CAPTURES/capture) as original:
+        source=original.convert('RGB')
+    if view is not None:
+        x,y,w,h=view['region']
+        if min(x,y) < 0 or x+w > source.width or y+h > source.height:
+            raise ValueError(f'{capture}: focus rectangle falls outside the capture.')
+        source=source.crop((x,y,x+w,y+h))
+        x,y,w,h=capture_layout(source.width,source.height,detail=True)
+        im.paste(source.resize((w,h),Image.Resampling.LANCZOS),(x,y))
+        d.text((28,18),scene['title'],font=font(32,True),fill='white')
+        d.rounded_rectangle(NOTES_BOX,radius=12,fill='#203d51')
+        at=156
+        for check in view['checks']:
+            for line in textwrap.wrap(check,width=16):
+                d.text((NOTES_BOX[0]+16,at),line,font=font(21,True),fill='white');at+=30
+            at+=18
+        d.text((28,1026),'Resgrid Academy · Fictional training data',font=font(24),fill='#c2d5df')
+        im.save(path)
+        return
     d.text((32,18),'RESGRID ACADEMY  /  CONFIGURATION AND OPERATIONS',font=font(21,True),fill='#99cbd8')
     for n,line in enumerate(textwrap.wrap(scene['title'],width=63)):
         d.text((32,55+46*n),line,font=font(38,True),fill='white')
-    source=Image.open(CAPTURES/capture).convert('RGB')
     # Preserve the normal browser viewport and its aspect ratio. Never stretch UI pixels.
     source.thumbnail((1180,864),Image.Resampling.LANCZOS)
     x=32+(1180-source.width)//2;y=154+(864-source.height)//2
@@ -48,10 +93,11 @@ def prepare(lesson,manifest,refresh_pages=False):
     prior=json.loads((out/'preparation.json').read_text()) if (out/'preparation.json').exists() else {}
     shots=[];missing=[]
     for i,s in enumerate(lesson['scenes']):
+        views=s.get('capture_views')
         for j,c in enumerate(s['captures']):
             if c not in manifest or not (CAPTURES/c).is_file():missing.append(c);continue
             output=out/f'{i+1:02}-{j+1:02}.jpg'
-            if not refresh_pages: frame(lesson,s,c,i,len(lesson['scenes']),output)
+            if not refresh_pages: frame(lesson,s,c,i,len(lesson['scenes']),output,views[j] if views else None)
             elif not output.is_file(): raise ValueError('Render the storyboard frame first: '+output.name)
             shots.append(dict(scene=i,capture=c,frame=str(output.relative_to(ROOT)),
                 sha256=hashlib.sha256((CAPTURES/c).read_bytes()).hexdigest(),
@@ -77,11 +123,14 @@ def prepare(lesson,manifest,refresh_pages=False):
         pos=0;starts=[]
         for s in lesson['scenes']:
             starts.append(0 if not starts else cue_words[pos]);pos+=len(s['narration'].split())
-        for i,shot in enumerate(shots):
-            group=[x for x in shots if x['scene']==shot['scene']]
-            a=starts[shot['scene']];b=starts[shot['scene']+1] if shot['scene']+1<len(starts) else duration+1.2
-            shot['start']=a+(b-a)*group.index(shot)/len(group)
-            shot['end']=a+(b-a)*(group.index(shot)+1)/len(group)
+        cues=parse_srt(srt)
+        for i,scene in enumerate(lesson['scenes']):
+            group=[shot for shot in shots if shot['scene']==i]
+            a=starts[i];b=starts[i+1] if i+1<len(starts) else duration+1.2
+            boundaries=(capture_boundaries(scene,len(group),cues,a,b) if 'capture_cues' in scene
+                        else [a+(b-a)*j/len(group) for j in range(len(group)+1)])
+            for shot, start, end in zip(group, boundaries, boundaries[1:]):
+                shot.update(start=start,end=end)
         chapters=[dict(title=s['title'],start=starts[i],end=starts[i+1] if i+1<len(starts) else duration+1.2) for i,s in enumerate(lesson['scenes'])]
         dump(out/'chapters.json',chapters);dump(out/'caption-alignment.json',alignment)
         exported=(ROOT/'audio'/f'{ident}.m4a').is_file()
@@ -142,8 +191,11 @@ def render(lesson,ffmpeg):
     metadata=';FFMETADATA1\ntitle='+lesson['title']+'\ncomment=Resgrid Academy configuration walkthrough; fictional department examples\n'
     for c in chapters:metadata+=f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={round(c['start']*1000)}\nEND={round(c['end']*1000)}\ntitle={c['title']}\n"
     (work/'chapters.txt').write_text(metadata);temp=work/'assembling.mp4'
-    run([ffmpeg,'-y','-v','error','-f','concat','-safe','0','-i',str(work/'visuals.txt'),'-i',str(audio),'-i',str(out/'captions.srt'),'-f','ffmetadata','-i',str(work/'chapters.txt'),'-map','0:v:0','-map','1:a:0','-map','2:0','-map_metadata','3','-map_chapters','3','-r','30','-t',str(duration+1.2),'-c:v','libx264','-preset','veryfast','-tune','stillimage','-crf','18','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-ar','48000','-af','loudnorm=I=-16:TP=-1.5:LRA=7,apad=pad_dur=1.2','-c:s','mov_text','-metadata:s:s:0','language=eng','-movflags','+faststart',str(temp)])
-    run([ffmpeg,'-v','error','-i',str(temp),'-map','0:v:0','-map','0:a:0','-f','null','-'])
+    run([ffmpeg,'-y','-v','error','-f','concat','-safe','0','-i',str(work/'visuals.txt'),'-i',str(audio),'-i',str(out/'captions.srt'),'-f','ffmetadata','-i',str(work/'chapters.txt'),'-map','0:v:0','-map','1:a:0','-map','2:0','-map_metadata','3','-map_chapters','3','-vf','fps=30,tpad=stop_mode=clone:stop_duration=1.2','-t',str(duration+1.2),'-c:v','libx264','-preset','veryfast','-tune','stillimage','-crf','18','-pix_fmt','yuv420p','-c:a','aac','-b:a','160k','-ar','48000','-af','loudnorm=I=-16:TP=-1.5:LRA=7,apad=pad_dur=1.2','-c:s','mov_text','-metadata:s:s:0','language=eng','-movflags','+faststart',str(temp)])
+    decoded_video=run([ffmpeg,'-v','error','-progress','pipe:1','-i',str(temp),
+                       '-map','0:v:0','-map','0:a:0','-f','null','-'])
+    frames=re.findall(rb'(?m)^frame=(\d+)',decoded_video.stdout)
+    validate_video_coverage(int(frames[-1]) if frames else 0,duration+1.2)
     measured=run([ffmpeg,'-hide_banner','-i',str(temp),'-af','loudnorm=I=-16:TP=-1.5:LRA=7:print_format=json','-f','null','-']).stderr.decode()
     match=re.search(r'\{\s*"input_i".*?\}',measured,re.S)
     if not match:raise ValueError('Loudness measurement missing')

@@ -12,7 +12,29 @@ import build as site_build
 import test_expansion_site as contract
 from export_site import export
 from public_site import page
+from topic_media import ASSETS, storyboard_sha256
 from validate_site import PageLinks, local_target
+
+
+def write_topic_fixtures(sources, lessons):
+    directory = sources / 'topic-videos'
+    directory.mkdir(exist_ok=True)
+    manifest, storyboards = {}, {}
+    capture = 'captures/firehouse51/01-dashboard.jpg'
+    for lesson in lessons:
+        ident = lesson['id']
+        storyboards[ident] = [{'capture': capture, 'chapter': 1}]
+        assets = {}
+        for key, suffix in ASSETS.items():
+            path = directory / (ident + suffix)
+            path.write_text({'video': ident, 'poster': 'synthetic poster',
+                             'captions': 'WEBVTT\n\n00:00.000 --> 00:02.000\nWelcome.\n',
+                             'chapters': '[{"start":0,"end":3,"title":"Welcome"}]'}[key])
+            assets[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        manifest[ident] = {'assets': assets, 'captures': {capture: hashlib.sha256((sources / capture).read_bytes()).hexdigest()},
+                           'storyboard_sha256': storyboard_sha256(storyboards[ident])}
+    for name, data in [('manifest', manifest), ('storyboards', storyboards)]:
+        (directory / (name + '.json')).write_text(json.dumps(data))
 
 
 class ExpansionIntegrationTests(unittest.TestCase):
@@ -51,6 +73,7 @@ class ExpansionIntegrationTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
         (self.sources / 'scripts').mkdir()
+        write_topic_fixtures(self.sources, [lesson])
 
     def publish(self, video=False):
         if video:
@@ -66,7 +89,7 @@ class ExpansionIntegrationTests(unittest.TestCase):
         self.assertEqual(manifest['topic_guide_count'], 1)
         self.assertEqual(manifest['detailed_videos'], 1)
         self.assertEqual(manifest['expansion_videos'], 1)
-        self.assertEqual({item['id'] for item in manifest['lessons']}, {'firehouse51-introduction', self.fixture.lesson['id']})
+        self.assertEqual({item['id'] for item in manifest['lessons']}, {'00-start', 'firehouse51-introduction', self.fixture.lesson['id']})
         self.assertEqual(manifest['topic_guides'][0]['id'], '00-start')
         entry = next(item for item in manifest['lessons'] if item['id'] == self.fixture.lesson['id'])
         for key in ('video', 'poster', 'captions', 'chapters'):
@@ -88,15 +111,10 @@ class ExpansionIntegrationTests(unittest.TestCase):
         self.assertTrue((self.output / 'captures/firehouse51/firehouse51-walkthrough.mp4').exists())
         self.assertTrue((self.output / 'about/index.html').exists())
 
-    def test_screenshot_guide_has_navigation_but_never_a_video_inventory_row(self):
-        manifest = self.publish()
-        self.assertEqual(manifest['expansion_videos'], 0)
-        self.assertEqual(len(manifest['walkthrough_guides']), 1)
-        self.assertNotIn(self.fixture.lesson['id'], {item['id'] for item in manifest['lessons']})
-        markup = (self.output / 'walkthroughs' / self.fixture.lesson['id'] / 'index.html').read_text()
-        self.assertIn('Screenshot guide', markup)
-        self.assertNotIn('<video', markup)
-        self.assertIn('Open screenshot guide', (self.output / 'index.html').read_text())
+    def test_screenshot_only_lesson_blocks_website_export(self):
+        with self.assertRaisesRegex(ValueError, 'a narrated walkthrough is required'):
+            export(self.sources, self.output)
+        self.assertFalse(self.output.exists())
 
     def test_verified_webm_is_included_in_the_same_media_inventory(self):
         self.fixture.video_fixture()
@@ -123,7 +141,7 @@ class ExpansionIntegrationTests(unittest.TestCase):
             markup = (self.output / relative).read_text()
             self.assertNotIn('Apps and configuration', markup)
             self.assertNotIn('walkthroughs/' + self.fixture.lesson['id'], markup)
-        self.assertEqual(len(manifest['lessons']), 1)
+        self.assertEqual(len(manifest['lessons']), 2)
 
     def test_public_projection_has_no_source_provenance_private_urls_or_production_labels(self):
         self.publish(video=True)

@@ -1,4 +1,4 @@
-"""Public text-guide behavior; synthetic media is never recording evidence.
+"""Public topic guide and narrated companion behavior with synthetic inputs.
 
 The export checks use only Python's stdlib. One optional Node check executes
 the catalog selector against an in-memory DOM stub, never a browser or app.
@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_expansion_integration as integration
 from export_site import export
 from public_site import learner_course, TOPIC_JS
+from release_media import package
+from topic_media import KIND
 from validate_site import validate
 
 
@@ -25,6 +27,8 @@ class TopicGuideTests(unittest.TestCase):
         self.fixture = integration.ExpansionIntegrationTests()
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
+        self.fixture.fixture.lesson['export_ready'] = False
+        self.fixture.fixture.save()
         self.sources, self.output = self.fixture.sources, self.fixture.output
         project = Path(__file__).resolve().parents[2]
         self.original = json.loads((project / 'sources/course.json').read_text())
@@ -33,6 +37,7 @@ class TopicGuideTests(unittest.TestCase):
         examples = self.original['lessons'][0]['sector_examples']
         sector_data = {'sectors': list(examples), 'deep_lessons': [], 'primer_lessons': self.original['lessons']}
         (self.sources / 'deep-dive/sector-examples.json').write_text(json.dumps(sector_data))
+        integration.write_topic_fixtures(self.sources, self.original['lessons'])
         for lesson in self.original['lessons']:
             for key in ('video', 'poster', 'subtitle'):
                 path = self.sources / urlsplit(lesson[key]).path
@@ -49,6 +54,7 @@ class TopicGuideTests(unittest.TestCase):
     def test_all_24_guides_preserve_readable_text_roles_six_sectors_and_downloads(self):
         manifest = self.publish()
         self.assertEqual(manifest['topic_guide_count'], 24)
+        self.assertEqual(manifest['topic_video_count'], 24)
         self.assertEqual(len(manifest['topic_guides']), 24)
         self.assertNotIn('primers', manifest)
         course = json.loads((self.output / 'course.json').read_text())
@@ -72,8 +78,9 @@ class TopicGuideTests(unittest.TestCase):
                 self.assertNotIn(key, guide)
             target = self.output / guide['href'] / 'index.html'
             markup = target.read_text()
-            self.assertNotIn('<video', markup)
-            self.assertNotIn('<track', markup)
+            self.assertIn('src="walkthrough.mp4"', markup)
+            self.assertIn('kind="captions"', markup)
+            self.assertIn(f'href="{guide["href"]}#watch"', root)
             self.assertIn(html.escape(original['role'], quote=True), markup)
             for scene in guide['scenes']:
                 self.assertIn(html.escape(scene['title'], quote=True), markup)
@@ -101,14 +108,14 @@ class TopicGuideTests(unittest.TestCase):
         self.assertIn('verify installation, endpoint connectivity, backup, and recovery', hosting)
         self.assertIn('A recorder will need', next(item for item in self.original['lessons'] if item['id']=='22-relay')['scenes'][-1]['narration'])
 
-    def test_no_primer_player_or_media_leaks_and_original_sources_remain(self):
+    def test_narrated_companions_are_published_and_illustrated_sources_are_retained(self):
         manifest = self.publish()
         root = (self.output / 'index.html').read_text()
-        for token in ('<video', '<track', 'player.pause', 'lesson.video', 'Watch the topic lesson', 'Watch lesson →'):
+        for token in ('<video', '<track', 'lesson.video'):
             self.assertNotIn(token, root)
         self.assertNotIn('illustrated', json.dumps(manifest).lower())
         topic_ids = {x['id'] for x in self.original['lessons']}
-        self.assertFalse(topic_ids & {x['id'] for x in manifest['lessons']})
+        self.assertEqual(topic_ids, {x['id'] for x in manifest['lessons'] if x['kind'] == KIND})
         for lesson in self.original['lessons']:
             for suffix in ('.mp4', '.vtt', '.srt', '.chapters.json'):
                 self.assertFalse((self.output / 'media' / (lesson['id'] + suffix)).exists())
@@ -131,6 +138,8 @@ class TopicGuideTests(unittest.TestCase):
         for feature in self.original['features']:
             self.assertIn(f'href="topics/{feature["lesson"]}/" data-lesson-link', root)
             self.assertTrue((self.output / 'scripts' / f'feature-{feature["id"]}.txt').is_file())
+        for setting in self.original['settings']:
+            self.assertIn(f'href="topics/{setting["lesson"]}/#watch">Watch topic video', root)
         self.assertIn('Learning path', root)
         self.assertIn('lesson-search', root)
         self.assertIn('feature-search', root)
@@ -141,11 +150,14 @@ class TopicGuideTests(unittest.TestCase):
         self.assertNotIn('href="/', root)
         self.assertNotIn('src="/', root)
 
-    def test_validator_rejects_reintroduced_primer_media_and_topic_players(self):
+    def test_validator_rejects_illustrated_media_and_a_missing_or_mismatched_player(self):
         self.publish()
         target = self.output / 'topics/00-start/index.html'
-        target.write_text(target.read_text().replace('</main>', '<video></video></main>'))
-        self.assertTrue(any('Topic guide contains a media player' in item for item in validate(self.output)['issues']))
+        original = target.read_text()
+        target.write_text(original.replace('src="walkthrough.mp4"', ''))
+        self.assertTrue(any('Missing topic walkthrough player' in item for item in validate(self.output)['issues']))
+        target.write_text(original.replace('src="walkthrough.mp4"', 'src="../01-people/walkthrough.mp4"'))
+        self.assertTrue(any('wrong walkthrough' in item for item in validate(self.output)['issues']))
         self.publish()
         stale = self.output / 'media/00-start.vtt'
         stale.parent.mkdir(exist_ok=True)
@@ -157,6 +169,24 @@ class TopicGuideTests(unittest.TestCase):
         manifest['lessons'][0]['kind'] = 'illustrated primer'
         path.write_text(json.dumps(manifest))
         self.assertTrue(any('Only actual application walkthroughs' in item for item in validate(self.output)['issues']))
+
+    def test_export_fails_atomically_if_a_topic_video_is_missing(self):
+        self.publish()
+        (self.sources / 'topic-videos/00-start.mp4').unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing or changed topic walkthrough source'):
+            export(self.sources, self.output)
+        self.assertTrue(validate(self.output)['passed'])
+
+    def test_delivery_bundle_keeps_the_topic_player_and_captions(self):
+        self.publish()
+        pages, assets = (self.output.parent / name for name in ('pages', 'release'))
+        result = package(self.output, pages, assets, 'Resgrid/academy')
+        self.assertEqual(result['local_video_files'], 0)
+        page = (pages / 'topics/00-start/index.html').read_text()
+        manifest = json.loads((pages / 'site-manifest.json').read_text())
+        video = next(item for item in manifest['lessons'] if item['id'] == '00-start')
+        self.assertIn(f'src="{video["video"]}"', page)
+        self.assertIn('src="captions.vtt"', page)
 
     def test_selector_hash_navigation_and_role_search_do_not_require_a_player(self):
         node = shutil.which('node')
@@ -175,7 +205,7 @@ function check(value,message){if(!value)throw new Error(message);}
 '''.replace('FIXTURE', json.dumps(course))
         assertions = r'''
 check(nodes['lesson-title'].textContent===fixture.lessons[2].title,'initial old deep link');
-for(const lesson of fixture.lessons){chooseLesson(lesson.id,false);check(nodes['lesson-title'].textContent===lesson.title,'title');check(nodes.transcript.content.includes(escapeText(lesson.scenes.at(-1).narration)),'complete text');check(nodes['topic-outline'].content.includes('#topic-step-'+lesson.scenes.length),'outline');check(nodes['transcript-link'].href===lesson.transcript,'download');check(nodes['topic-page-link'].href===lesson.href,'standalone page');}
+for(const lesson of fixture.lessons){chooseLesson(lesson.id,false);check(nodes['lesson-title'].textContent===lesson.title,'title');check(nodes.transcript.content.includes(escapeText(lesson.scenes.at(-1).narration)),'complete text');check(nodes['topic-outline'].content.includes('#topic-step-'+lesson.scenes.length),'outline');check(nodes['transcript-link'].href===lesson.transcript,'download');check(nodes['topic-page-link'].href===lesson.href,'standalone page');check(nodes['watch-topic-link'].href===lesson.href+'#watch','watch selected topic');}
 const role=Object.keys(COURSE.learning_paths).find(key=>key!=='Complete series');nodes.path.value=role;nodes['lesson-search'].value='';filterLessons();check(cards.filter(item=>!item.hidden).length===COURSE.learning_paths[role].length,'role filter');
 nodes.path.value='Complete series';nodes['lesson-search'].value='records';filterLessons();check(cards.filter(item=>!item.hidden).every(item=>{const lesson=fixture.lessons.find(lesson=>lesson.id===item.dataset.lesson);return (item.textContent+' '+lesson.scenes.map(scene=>scene.title+' '+scene.narration).join(' ')).toLowerCase().includes('records');}),'search includes guide content');
 document.getElementById('quick-query').value='run cards';nodes['quick-search'].events.submit({preventDefault(){}});check(nodes['lesson-search'].value==='run cards'&&nodes.lessons.scrolled,'hero search reaches filtered library');check(cards.some(item=>!item.hidden),'run-card content is discoverable');

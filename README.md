@@ -1,10 +1,10 @@
 # Resgrid Academy
 
-This is the standalone Resgrid Academy authoring and GitHub Pages repository. It contains the tutorial website,
-actual Resgrid screen walkthroughs, 24 text topic guides, English captions, chapter controls,
-feature briefs and configuration references. `site/site-manifest.json` records the current
-completed video inventory. Illustrated primer recordings remain in the authoring sources
-and are not exported.
+This is the standalone Resgrid Academy authoring and GitHub Pages repository. It contains
+24 topic guides, detailed app walkthroughs, feature briefs and configuration references.
+Each topic guide pairs a written lesson with a narrated slide video using real Resgrid
+screens, English captions and chapter controls.
+`site/site-manifest.json` records the current video inventory.
 
 Published videos require complete screen, caption, audio and browser-playback evidence.
 Editable lesson sources and capture plans are retained separately from qualified videos.
